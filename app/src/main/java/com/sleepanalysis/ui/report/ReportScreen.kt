@@ -1,10 +1,15 @@
 package com.sleepanalysis.ui.report
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -13,12 +18,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -33,9 +41,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -45,6 +56,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sleepanalysis.R
 import com.sleepanalysis.data.db.entity.EventType
 import com.sleepanalysis.ui.components.Formatting
+import com.sleepanalysis.ui.components.LabelValueRow
 import com.sleepanalysis.ui.components.formatDateTime
 import com.sleepanalysis.ui.components.formatDuration
 
@@ -53,7 +65,7 @@ import com.sleepanalysis.ui.components.formatDuration
  * algorithmic estimate with provenance in the database; the disclaimer card is mandatory
  * (docs/PRIVACY_AND_REGULATORY.md §5.2).
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ReportScreen(
     onBack: () -> Unit,
@@ -67,6 +79,9 @@ fun ReportScreen(
     val refreshState by viewModel.refreshState.collectAsStateWithLifecycle()
     val clipQuality by viewModel.clipQuality.collectAsStateWithLifecycle()
     var selectedEventId by remember { mutableStateOf<Long?>(null) }
+    // The long event list (last 200) stays collapsed by default — rememberSaveable keeps it
+    // open across process death and navigation.
+    var showAllEvents by rememberSaveable { mutableStateOf(false) }
     val context = androidx.compose.ui.platform.LocalContext.current
 
     Scaffold(topBar = {
@@ -140,6 +155,7 @@ fun ReportScreen(
             item { QualityBannersCard(report = r, clipQuality = clipQuality) }
             item { DisclaimerCard() }
             item {
+                val gapTotals = com.sleepanalysis.domain.report.QuietStretchTotals.of(r.quietGaps)
                 SessionHealthCard(
                     timeInBedSeconds = r.timeInBedSeconds,
                     capture = r.capture,
@@ -149,6 +165,9 @@ fun ReportScreen(
                     captureWindowStartMs = r.captureWindowStartMs,
                     captureWindowEndMs = r.endedAt,
                     startedAt = r.startedAt,
+                    timeZone = r.timeZone,
+                    quietLongestMs = gapTotals.quietLongestMs,
+                    quietLongestStartMs = gapTotals.quietLongestStartMs,
                     onViewLog = onOpenSessionLog,
                 )
             }
@@ -182,7 +201,12 @@ fun ReportScreen(
 
             item {
                 Text(stringResource(R.string.report_intensity_breakdown), style = MaterialTheme.typography.titleSmall)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                // FlowRow: a plain Row pushed "LOUD: 0" off the right edge as one-letter-per-line
+                // columns (2026-11-28 device review).
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     listOf(
                         "QUIET", "LIGHT", "LOUD", "EPIC",
                     ).forEach { tier ->
@@ -257,7 +281,23 @@ fun ReportScreen(
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(stringResource(R.string.report_hourly), style = MaterialTheme.typography.titleSmall)
-                HourlyBars(hourlySnoreSeconds = r.hourly.map { it.snoreSeconds })
+                HourlyBars(hourly = r.hourly, timeZone = r.timeZone)
+                // First-vs-second-half trend (capture-window halves at the midpoint): how the
+                // night's snoring built up. Omitted without capture evidence.
+                r.nightShape?.let { shape ->
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        stringResource(
+                            R.string.report_shape_halves,
+                            String.format(java.util.Locale.US, "%.1f min", shape.firstHalfSnoreSeconds / 60.0),
+                            String.format(java.util.Locale.US, "%.1f", shape.firstHalfRatePerHour),
+                            String.format(java.util.Locale.US, "%.1f min", shape.secondHalfSnoreSeconds / 60.0),
+                            String.format(java.util.Locale.US, "%.1f", shape.secondHalfRatePerHour),
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
 
             r.integrityNotes.forEach { note ->
@@ -302,16 +342,32 @@ fun ReportScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    // The full list (last 200, newest first) sits behind an expander so the
+                    // card order stays scannable — collapsed by default.
+                    TextButton(
+                        onClick = { showAllEvents = !showAllEvents },
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
+                    ) {
+                        Text(
+                            stringResource(
+                                if (showAllEvents) R.string.report_show_less
+                                else R.string.report_events_show_all,
+                                r.events.takeLast(200).size,
+                            ),
+                        )
+                    }
                 }
             }
-            val events = r.events.takeLast(200).reversed()
-            items(events.size) { index ->
-                val event = events[index]
-                EventRow(
-                    event = event,
-                    selected = event.id == selectedEventId,
-                    onClick = { selectedEventId = event.id },
-                )
+            if (showAllEvents) {
+                val events = r.events.takeLast(200).reversed()
+                items(events.size) { index ->
+                    val event = events[index]
+                    EventRow(
+                        event = event,
+                        selected = event.id == selectedEventId,
+                        onClick = { selectedEventId = event.id },
+                    )
+                }
             }
 
             item {
@@ -324,6 +380,7 @@ fun ReportScreen(
                     garminSleepScore = r.garminSleepScore,
                     captureWindowStartMs = r.captureWindowStartMs ?: r.startedAt,
                     captureWindowEndMs = r.endedAt,
+                    timeZone = r.timeZone,
                     importState = garminImportState,
                     onImport = viewModel::importGarminForThisNight,
                 )
@@ -336,6 +393,7 @@ fun ReportScreen(
                     longestBoutStage = r.longestBoutStage,
                     snoreMinutesByStage = r.snoreMinutesByStage,
                     stageSource = r.stageSource,
+                    stageSpans = r.stageSpans,
                 )
             }
 
@@ -403,6 +461,22 @@ private fun TldrCard(report: com.sleepanalysis.domain.report.MorningReport) {
                         Formatting.time(it.longestBoutEndMs),
                     ),
                     style = MaterialTheme.typography.bodyLarge,
+                )
+            }
+            // Garmin tail footnote: when the watch shows sleep continuing past capture end (at
+            // least 15 min), say so — that stretch of the night has no audio behind it.
+            val garminTailMs = report.garminSleep?.tailMs ?: 0
+            if (garminTailMs >= com.sleepanalysis.domain.report.ReportAssembler.GARMIN_TAIL_TLDR_THRESHOLD_MS) {
+                Text(
+                    stringResource(
+                        R.string.report_garmin_tail,
+                        // Session zone: the hourly bars above are session-zone too — one
+                        // screen, one clock.
+                        Formatting.time(report.garminSleep!!.sleepEndMs, report.timeZone),
+                        formatDuration(garminTailMs),
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             // Only verifiable quiet counts as "quiet stretches" (P2-5); hours the mic never
@@ -651,7 +725,7 @@ private fun TopClipsCard(
             worstBoutClip?.let { clip ->
                 Row(
                     Modifier.fillMaxWidth().clickable { onSelect(clip.eventId) },
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f)) {
@@ -667,11 +741,11 @@ private fun TopClipsCard(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    if (clip.eventId == playingEventId) {
-                        OutlinedButton(onClick = onStop) { Text(stringResource(R.string.report_stop_playback)) }
-                    } else {
-                        Button(onClick = { onPlay(clip) }) { Text(stringResource(R.string.report_play)) }
-                    }
+                    PlayStopButton(
+                        playing = clip.eventId == playingEventId,
+                        onPlay = { onPlay(clip) },
+                        onStop = onStop,
+                    )
                 }
                 ClipLabelChips(
                     eventId = clip.eventId,
@@ -683,7 +757,7 @@ private fun TopClipsCard(
                 val playing = clip.eventId == playingEventId
                 Row(
                     Modifier.fillMaxWidth().clickable { onSelect(clip.eventId) },
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f)) {
@@ -698,11 +772,11 @@ private fun TopClipsCard(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    if (playing) {
-                        OutlinedButton(onClick = onStop) { Text(stringResource(R.string.report_stop_playback)) }
-                    } else {
-                        Button(onClick = { onPlay(clip) }) { Text(stringResource(R.string.report_play)) }
-                    }
+                    PlayStopButton(
+                        playing = playing,
+                        onPlay = { onPlay(clip) },
+                        onStop = onStop,
+                    )
                 }
                 ClipLabelChips(
                     eventId = clip.eventId,
@@ -714,8 +788,7 @@ private fun TopClipsCard(
     }
 }
 
-/** Label chips under a clip row — same dataset contract as SelectedEventCard: user ground truth, never a score. */
-@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+/** Label chips under a clip row — same dataset contract as SelectedEventCard: user ground truth, never a score. Compact variant (smaller labels, tighter spacing) so the six chips don't stack four rows tall per clip. */
 @Composable
 private fun ClipLabelChips(
     eventId: Long,
@@ -725,6 +798,9 @@ private fun ClipLabelChips(
     com.sleepanalysis.ui.components.EventLabelChips(
         isSelected = { it.name == current },
         onLabel = { onLabel(eventId, it) },
+        spacing = 4.dp,
+        labelStyle = MaterialTheme.typography.labelSmall,
+        chipHeight = 28.dp,
     )
 }
 
@@ -771,7 +847,12 @@ private fun MorningNotesCard(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            // FlowRow so all five chips + the "n / 5" readout render: a plain Row clipped the
+            // last chip's label off the right edge (2026-11-28 device review).
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
                 (1..5).forEach { level ->
                     FilterChip(
                         selected = ratingDraft == level,
@@ -833,7 +914,27 @@ private fun MorningNotesCard(
             }
         }
     }
-}@Composable
+}
+
+/**
+ * Compact play/stop affordance for the clip rows: a filled tonal icon button instead of the
+ * full-width "Play clip" pill (the icon keeps the default ≥48dp touch target). [playing]
+ * swaps in the stop affordance; semantics/labels unchanged.
+ */
+@Composable
+private fun PlayStopButton(playing: Boolean, onPlay: () -> Unit, onStop: () -> Unit) {
+    if (playing) {
+        FilledTonalIconButton(onClick = onStop) {
+            Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.report_stop_playback))
+        }
+    } else {
+        FilledTonalIconButton(onClick = onPlay) {
+            Icon(Icons.Filled.PlayArrow, contentDescription = stringResource(R.string.report_play))
+        }
+    }
+}
+
+@Composable
 private fun SessionHealthCard(
     timeInBedSeconds: Long,
     capture: com.sleepanalysis.domain.report.CaptureStats?,
@@ -843,6 +944,9 @@ private fun SessionHealthCard(
     captureWindowStartMs: Long?,
     captureWindowEndMs: Long,
     startedAt: Long,
+    timeZone: String,
+    quietLongestMs: Long?,
+    quietLongestStartMs: Long?,
     onViewLog: () -> Unit,
 ) {
     Card {
@@ -852,64 +956,92 @@ private fun SessionHealthCard(
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
             )
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(stringResource(R.string.report_health_recording), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(formatDuration(timeInBedSeconds * 1000), style = MaterialTheme.typography.bodyMedium)
-            }
+            LabelValueRow(stringResource(R.string.report_health_recording), formatDuration(timeInBedSeconds * 1000))
             if (captureWindowStartMs != null && captureWindowEndMs > captureWindowStartMs) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(stringResource(R.string.report_health_capture_window), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(
-                        Formatting.time(captureWindowStartMs) + " – " + Formatting.time(captureWindowEndMs) +
-                            " (" + formatDuration(captureWindowEndMs - captureWindowStartMs) + ")",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                }
+                LabelValueRow(
+                    stringResource(R.string.report_health_capture_window),
+                    Formatting.time(captureWindowStartMs) + " – " + Formatting.time(captureWindowEndMs) +
+                        " (" + formatDuration(captureWindowEndMs - captureWindowStartMs) + ")",
+                )
                 val delayMinutes = (captureWindowStartMs - startedAt) / 60_000
                 if (delayMinutes > 0) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(stringResource(R.string.report_health_start_delay), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text("$delayMinutes min", style = MaterialTheme.typography.bodyMedium)
-                    }
+                    LabelValueRow(stringResource(R.string.report_health_start_delay), "$delayMinutes min")
                 }
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(stringResource(R.string.report_health_share_denominator), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(
-                    stringResource(
-                        if (shareUsesCapturedTime) R.string.report_health_share_captured
-                        else R.string.report_health_share_inbed,
-                    ),
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            }
+            LabelValueRow(
+                stringResource(R.string.report_health_share_denominator),
+                stringResource(
+                    if (shareUsesCapturedTime) R.string.report_health_share_captured
+                    else R.string.report_health_share_inbed,
+                ),
+            )
             val ambientMedian = capture?.ambientDbfsMedian
             if (ambientMedian != null) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(stringResource(R.string.report_health_ambient), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(
-                        String.format("%.1f / %.1f dBFS", ambientMedian, capture?.ambientDbfsP95 ?: ambientMedian),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                }
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(stringResource(R.string.report_health_detector), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(detectorVersion ?: "—", style = MaterialTheme.typography.bodyMedium)
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(stringResource(R.string.report_health_windows), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(
-                    capture?.windowsProcessed?.let { p ->
-                        val skipped = capture.windowsSkipped ?: 0
-                        if (skipped > 0) "$p ($skipped skipped)" else "$p"
-                    } ?: "—",
-                    style = MaterialTheme.typography.bodyMedium,
+                LabelValueRow(
+                    stringResource(R.string.report_health_ambient),
+                    String.format("%.1f / %.1f dBFS", ambientMedian, capture?.ambientDbfsP95 ?: ambientMedian),
                 )
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(stringResource(R.string.report_health_clips), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text("${capture?.clipCount ?: 0}", style = MaterialTheme.typography.bodyMedium)
+            // Ultra-quiet room (DetectorConfig.QUIET_ROOM_*): inferred from the night's ambient
+            // MEDIAN sitting at mic self-noise — the detector itself arms the absolute peak
+            // floor per window on the rolling noise floor, this only says the room was that
+            // quiet.
+            if (ambientMedian != null &&
+                ambientMedian <= com.sleepanalysis.monitoring.detection.DetectorConfig.QUIET_ROOM_FLOOR_DBFS
+            ) {
+                Text(
+                    stringResource(
+                        R.string.report_health_quiet_room,
+                        kotlin.math.abs(com.sleepanalysis.monitoring.detection.DetectorConfig.QUIET_ROOM_PEAK_DBFS),
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            LabelValueRow(stringResource(R.string.report_health_detector), detectorVersion ?: "—")
+            LabelValueRow(
+                stringResource(R.string.report_health_windows),
+                capture?.windowsProcessed?.let { p ->
+                    val skipped = capture.windowsSkipped ?: 0
+                    if (skipped > 0) "$p ($skipped skipped)" else "$p"
+                } ?: "—",
+            )
+            // Gate rows (capture_stats v2/v4 counters, desktop formula for the rejection share):
+            // each renders only when its counter exists — pre-v2 nights have neither.
+            capture?.levelGateSkipped?.let { levelSkipped ->
+                LabelValueRow(stringResource(R.string.report_health_level_gate), "$levelSkipped")
+            }
+            capture?.spectralSkipped?.let { spectralSkipped ->
+                LabelValueRow(
+                    stringResource(R.string.report_health_spectral_gate),
+                    com.sleepanalysis.domain.report.ReportAssembler
+                        .gateRejectionPercent(capture)
+                        ?.let { rejection ->
+                            stringResource(
+                                R.string.report_health_gate_rejection,
+                                spectralSkipped,
+                                String.format(java.util.Locale.US, "%.0f", rejection),
+                            )
+                        }
+                        ?: "$spectralSkipped",
+                )
+            }
+            LabelValueRow(stringResource(R.string.report_health_clips), "${capture?.clipCount ?: 0}")
+            // The night's longest verifiable quiet stretch (kind QUIET only — unverifiable
+            // spans never present themselves as quiet), with its start for context (rendered
+            // in the session zone; the start is always known when a stretch exists — the null
+            // branch is defensive and renders the duration alone).
+            quietLongestMs?.let { longest ->
+                LabelValueRow(
+                    stringResource(R.string.report_health_longest_quiet),
+                    quietLongestStartMs?.let { start ->
+                        stringResource(
+                            R.string.report_health_longest_quiet_value,
+                            formatDuration(longest),
+                            Formatting.time(start, timeZone),
+                        )
+                    } ?: formatDuration(longest),
+                )
             }
             warnings.forEach {
                 Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
@@ -977,7 +1109,9 @@ private fun NightStructureCard(report: com.sleepanalysis.domain.report.MorningRe
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                 )
-                gaps.take(8).forEach { gap ->
+                // Collapsed by default to the first 8; the expander reveals the rest.
+                var showAllGaps by rememberSaveable { mutableStateOf(false) }
+                (if (showAllGaps) gaps else gaps.take(8)).forEach { gap ->
                     val classification = when (gap.kind) {
                         com.sleepanalysis.domain.report.QuietGapKind.QUIET ->
                             gap.meanDbfs?.let {
@@ -999,7 +1133,18 @@ private fun NightStructureCard(report: com.sleepanalysis.domain.report.MorningRe
                     )
                 }
                 if (gaps.size > 8) {
-                    Text("+${gaps.size - 8}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    TextButton(
+                        onClick = { showAllGaps = !showAllGaps },
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
+                    ) {
+                        Text(
+                            stringResource(
+                                if (showAllGaps) R.string.report_show_less
+                                else R.string.report_gaps_show_all,
+                                gaps.size,
+                            ),
+                        )
+                    }
                 }
             } else {
                 Text(
@@ -1014,7 +1159,7 @@ private fun NightStructureCard(report: com.sleepanalysis.domain.report.MorningRe
 
 @Composable
 private fun HeadlineGrid(r: com.sleepanalysis.domain.report.MorningReport) {
-    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         HeadlineCell(Modifier.weight(1f), stringResource(R.string.report_time_in_bed), formatDuration(r.timeInBedSeconds * 1000))
         HeadlineCell(
             Modifier.weight(1f),
@@ -1030,12 +1175,12 @@ private fun HeadlineGrid(r: com.sleepanalysis.domain.report.MorningReport) {
         )
     }
     Spacer(Modifier.height(12.dp))
-    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         HeadlineCell(Modifier.weight(1f), stringResource(R.string.report_snore_time), formatDuration(r.snoreSeconds * 1000))
         HeadlineCell(Modifier.weight(1f), stringResource(R.string.report_snore_share), String.format("%.1f%%", r.snoreSharePercent))
     }
     Spacer(Modifier.height(12.dp))
-    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         HeadlineCell(Modifier.weight(1f), stringResource(R.string.report_snore_events), "${r.snoreEventCount}")
         HeadlineCell(
             Modifier.weight(1f),
@@ -1044,7 +1189,7 @@ private fun HeadlineGrid(r: com.sleepanalysis.domain.report.MorningReport) {
         )
     }
     Spacer(Modifier.height(12.dp))
-    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         HeadlineCell(
             Modifier.weight(1f),
             stringResource(R.string.report_longest_burst),
@@ -1060,7 +1205,9 @@ private fun HeadlineGrid(r: com.sleepanalysis.domain.report.MorningReport) {
 
 @Composable
 private fun HeadlineCell(modifier: Modifier, label: String, value: String, subtitle: String? = null) {
-    Card(modifier = modifier) {
+    // fillMaxHeight + the row's IntrinsicSize.Min keep each pair of cards equal height — the
+    // subtitle-bearing score card used to stretch taller than its neighbour.
+    Card(modifier = modifier.fillMaxHeight()) {
         Column(Modifier.padding(12.dp)) {
             Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(value, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
@@ -1096,30 +1243,34 @@ private fun LoudEpisodeRow(
             Text(
                 stringResource(
                     R.string.report_episode_summary,
-                    episode.snoreCount,
+                    pluralStringResource(R.plurals.report_episode_bursts, episode.snoreCount, episode.snoreCount),
                     Formatting.dbfs(episode.peakDbfs),
                 ),
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
-                "${Formatting.time(episode.startMs)} – ${Formatting.time(episode.endMs)}",
+                // A same-instant episode reads "05:05 – 05:05"; show the single time then.
+                if (episode.startMs == episode.endMs) {
+                    Formatting.time(episode.startMs)
+                } else {
+                    "${Formatting.time(episode.startMs)} – ${Formatting.time(episode.endMs)}"
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            if (episode.clip == null) {
+                // Inline under the summary: a right-side no-clip text starved the weighted
+                // column down to a ~15-char sliver (2026-11-28 device review).
+                Text(
+                    stringResource(R.string.report_no_clip),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
         if (episode.clip != null) {
-            if (playing) {
-                OutlinedButton(onClick = onStop) { Text(stringResource(R.string.report_stop_playback)) }
-            } else {
-                Button(onClick = onPlay) { Text(stringResource(R.string.report_play)) }
-            }
-        } else {
-            Text(
-                stringResource(R.string.report_no_clip),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            PlayStopButton(playing = playing, onPlay = onPlay, onStop = onStop)
         }
     }
 }
@@ -1331,6 +1482,7 @@ private fun GarminCard(
     garminSleepScore: Double?,
     captureWindowStartMs: Long,
     captureWindowEndMs: Long,
+    timeZone: String,
     importState: com.sleepanalysis.data.garmin.GarminImportManager.GarminImportState,
     onImport: () -> Unit,
 ) {
@@ -1349,41 +1501,51 @@ private fun GarminCard(
             if (sleep != null) {
                 // The vendor/acoustic join made honest: Garmin's own window vs the captured
                 // night. A zero overlap means the payload belongs to a different night.
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(
-                        stringResource(R.string.report_garmin_windows),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        "Phone " + Formatting.time(captureWindowStartMs) + "–" + Formatting.time(captureWindowEndMs) +
-                            " · Garmin " + Formatting.time(sleep.sleepStartMs) + "–" + Formatting.time(sleep.sleepEndMs),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                }
+                LabelValueRow(
+                    stringResource(R.string.report_garmin_windows),
+                    "Phone " + Formatting.time(captureWindowStartMs) + "–" + Formatting.time(captureWindowEndMs) +
+                        " · Garmin " + Formatting.time(sleep.sleepStartMs) + "–" + Formatting.time(sleep.sleepEndMs),
+                )
                 Text(
                     stringResource(R.string.report_garmin_linked),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary,
                 )
                 if (sleep.overlapWithCaptureMs > 0) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(
-                            stringResource(R.string.report_garmin_overlap),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(
-                            formatDuration(sleep.overlapWithCaptureMs) + " / " +
-                                formatDuration(sleep.captureWindowEndMs - sleep.captureWindowStartMs),
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    }
+                    LabelValueRow(
+                        stringResource(R.string.report_garmin_overlap),
+                        formatDuration(sleep.overlapWithCaptureMs) + " / " +
+                            formatDuration(sleep.captureWindowEndMs - sleep.captureWindowStartMs),
+                    )
                 } else {
                     Text(
                         stringResource(R.string.report_garmin_no_overlap),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                // Tail/head of the two windows (display-only): the watch saw sleep the phone
+                // never heard (tail), and/or sleep had already begun when capture started
+                // (head). The overlap line above stays the honest join metric.
+                if (sleep.tailMs > 0) {
+                    Text(
+                        stringResource(
+                            R.string.report_garmin_tail,
+                            // Session zone, matching the windows line's intent and the hourly
+                            // bars — one night, one clock (pre-existing device-zone lines here
+                            // stay as they are).
+                            Formatting.time(sleep.sleepEndMs, timeZone),
+                            formatDuration(sleep.tailMs),
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (sleep.headMs > 0) {
+                    Text(
+                        stringResource(R.string.report_garmin_head, formatDuration(sleep.headMs)),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 // Validator warnings for THIS import (stale/implausible/mismatch —
@@ -1404,18 +1566,11 @@ private fun GarminCard(
                     }
                 // Headline vendor number + where the worst stretch fell (timeline when stored).
                 (sleep.sleepScore ?: garminSleepScore)?.let {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(
-                            stringResource(R.string.report_garmin_score),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(
-                            String.format(java.util.Locale.US, "%.0f / 100", it),
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
+                    LabelValueRow(
+                        stringResource(R.string.report_garmin_score),
+                        String.format(java.util.Locale.US, "%.0f / 100", it),
+                        valueFontWeight = FontWeight.SemiBold,
+                    )
                 }
                 if (garminStageMinutes.isNotEmpty()) {
                     Text(
@@ -1458,17 +1613,10 @@ private fun GarminCard(
                 )
             } else {
                 metrics.forEach { metric ->
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(
-                            garminMetricLabel(metric.measurementType),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(
-                            formatGarminValue(metric) + "  (Garmin estimate)",
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    }
+                    LabelValueRow(
+                        garminMetricLabel(metric.measurementType),
+                        formatGarminValue(metric) + "  (Garmin estimate)",
+                    )
                 }
             }
             when (val s = importState) {
@@ -1509,8 +1657,9 @@ private fun StageTimelineCard(
     longestBoutStage: com.sleepanalysis.domain.report.BoutStage?,
     snoreMinutesByStage: List<com.sleepanalysis.domain.report.StageSnoreMinutes>,
     stageSource: String?,
+    stageSpans: List<com.sleepanalysis.domain.report.StageSpan>,
 ) {
-    if (longestBoutStage == null && snoreMinutesByStage.isEmpty()) return
+    if (longestBoutStage == null && snoreMinutesByStage.isEmpty() && stageSpans.isEmpty()) return
     val fromHealthConnect =
         stageSource == com.sleepanalysis.domain.report.ReportAssembler.STAGE_SOURCE_WEARABLE
     Card {
@@ -1523,6 +1672,26 @@ private fun StageTimelineCard(
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
             )
+            if (stageSpans.isNotEmpty()) {
+                // Compact strip ABOVE the per-stage text: one segment per stage span, width
+                // ∝ duration, color ∝ stage — the night's shape at a glance. Adjacent
+                // same-stage spans merge (vendor timelines arrive per-epoch; dozens of
+                // fragments draw nothing new).
+                val merged = remember(stageSpans) { mergeStageStrip(stageSpans) }
+                Row(
+                    Modifier.fillMaxWidth().height(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(1.dp),
+                ) {
+                    merged.forEach { span ->
+                        androidx.compose.foundation.layout.Box(
+                            Modifier
+                                .weight((span.endMs - span.startMs).coerceAtLeast(1L).toFloat())
+                                .fillMaxHeight()
+                                .background(stageColor(span.stage)),
+                        )
+                    }
+                }
+            }
             if (snoreMinutesByStage.isNotEmpty()) {
                 // Timeline available: snoring minutes per vendor stage.
                 Text(
@@ -1556,6 +1725,30 @@ private fun StageTimelineCard(
             )
         }
     }
+}
+
+/** Adjacent same-stage spans merged for the strip (vendor timelines arrive per-epoch). */
+private fun mergeStageStrip(
+    spans: List<com.sleepanalysis.domain.report.StageSpan>,
+): List<com.sleepanalysis.domain.report.StageSpan> = buildList {
+    for (span in spans.sortedBy { it.startMs }) {
+        if (span.endMs <= span.startMs) continue
+        val last = lastOrNull()
+        if (last != null && last.stage == span.stage) {
+            set(lastIndex, last.copy(endMs = maxOf(last.endMs, span.endMs)))
+        } else {
+            add(span)
+        }
+    }
+}
+
+/** Vendor stage → strip color (deep/light/REM/awake) — display-only, one palette. */
+private fun stageColor(stage: String): Color = when (stage) {
+    "DEEP" -> Color(0xFF3949AB)
+    "LIGHT" -> Color(0xFF7FD1E8)
+    "REM" -> Color(0xFFAB47BC)
+    "AWAKE" -> Color(0xFFF0A45B)
+    else -> Color(0xFF5B8BA6)
 }
 
 /** Garmin validator warning id → localized text; unknown ids render raw (version drift safety). */

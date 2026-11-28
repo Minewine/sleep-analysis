@@ -1,6 +1,7 @@
 package com.sleepanalysis.ui.components
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.height
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -22,16 +23,22 @@ fun EventLabelChips(
     modifier: Modifier = Modifier,
     spacing: Dp = 8.dp,
     labelStyle: TextStyle? = null,
+    /** Compact chip height for dense surfaces (null = the default chip height). */
+    chipHeight: Dp? = null,
 ) {
     androidx.compose.foundation.layout.FlowRow(
         modifier,
         horizontalArrangement = Arrangement.spacedBy(spacing),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         com.sleepanalysis.domain.labels.EventUserLabel.entries.forEach { label ->
             FilterChip(
                 selected = isSelected(label),
                 onClick = { onLabel(label) },
-                label = { Text(label.label, style = labelStyle ?: TextStyle.Default) },
+                modifier = chipHeight?.let { Modifier.height(it) } ?: Modifier,
+                // A null labelStyle must fall through to FilterChip's own default (LabelLarge),
+                // not override it with TextStyle.Default.
+                label = { labelStyle?.let { Text(label.label, style = it) } ?: Text(label.label) },
             )
         }
     }

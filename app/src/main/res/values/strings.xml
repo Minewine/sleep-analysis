@@ -64,7 +64,7 @@
     <string name="home_short_night_body">Recording stopped early — the rest of the night was not captured.</string>
 
     <!-- Report -->
-    <string name="report_title">Morning report</string>
+    <string name="report_title">Report</string>
     <string name="report_tldr_title">In short</string>
     <string name="report_tldr_snored">Snored %1$s · %2$s of %3$s captured</string>
     <string name="report_tldr_worst">Worst stretch %1$s (%2$s–%3$s)</string>
@@ -74,6 +74,10 @@
     <string name="report_tldr_not_captured">%1$d stretches not captured ≥ 10 min · total %2$s</string>
     <string name="report_tldr_prev_hidden">Previous night not compared (missing data or different version)</string>
     <string name="report_tldr_garmin_normalized">Snored %1$s%% of the captured part of Garmin\'s sleep window</string>
+    <!-- Garmin tail/head (display-only): the watch saw sleep the phone never heard, and/or
+         sleep had already begun when audio capture started -->
+    <string name="report_garmin_tail">Watch shows sleep until %1$s — last %2$s has no audio</string>
+    <string name="report_garmin_head">Audio capture started %1$s after sleep onset</string>
     <string name="report_disclaimer">Estimates from on-device microphone analysis. Not a diagnostic device. For sleep-health questions, talk to a clinician.</string>
     <string name="report_time_in_bed">Time in bed</string>
     <string name="report_snore_time">Snoring time</string>
@@ -84,11 +88,23 @@
     <string name="report_intensity_breakdown">Intensity breakdown</string>
     <string name="report_timeline">Night timeline</string>
     <string name="report_hourly">Snoring per hour</string>
+    <string name="report_hourly_partial">%1$s (%2$s captured)</string>
+    <string name="report_hourly_partial_prefix">Partial hours: %1$s</string>
+    <!-- First-vs-second-half snoring shape of the capture window (split at the midpoint) -->
+    <string name="report_shape_halves">First half %1$s (rate %2$s/h) → second half %3$s (%4$s/h)</string>
     <string name="report_loudest_title">Loudest sounds</string>
     <string name="report_loudest_note">Top episodes by peak loudness — tap a row for details and labeling.</string>
-    <string name="report_episode_summary">%1$d snoring bursts · peak %2$s</string>
+    <string name="report_episode_summary">%1$s · peak %2$s</string>
+    <plurals name="report_episode_bursts">
+        <item quantity="one">%1$d snoring burst</item>
+        <item quantity="other">%1$d snoring bursts</item>
+    </plurals>
     <string name="report_events_title">Acoustic events</string>
     <string name="report_tap_event">Tap the timeline or an event to play its clip.</string>
+    <!-- Expanders for the long lists (collapsed by default) -->
+    <string name="report_events_show_all">Show %1$d events</string>
+    <string name="report_gaps_show_all">Show all %1$d stretches</string>
+    <string name="report_show_less">Show fewer</string>
     <string name="report_no_events">No acoustic events were detected this night.</string>
     <string name="report_no_clip">No clip stored for this event.</string>
     <string name="report_play">Play clip</string>
@@ -158,6 +174,9 @@
     <string name="history_delete_all_confirm_title">Delete ALL data?</string>
     <string name="history_delete_all_confirm_body">This removes every recording, event, clip, measurement and factor log entry. This cannot be undone.</string>
     <string name="history_in_progress">in progress</string>
+    <string name="history_row_score">score %1$d</string>
+    <string name="history_row_snoring">snored %1$s</string>
+    <string name="history_row_garmin">Garmin %1$d</string>
     <string name="history_cancel">Cancel</string>
     <string name="history_deleted_toast">Night deleted</string>
     <string name="history_delete_all_done">All data deleted</string>
@@ -294,6 +313,8 @@
     <string name="trend_row_coverage">clips %1$s%%</string>
     <string name="trend_row_quiet">quiet %1$s (%2$d gaps)</string>
     <string name="trend_row_uncaptured">%1$s no capture</string>
+    <string name="trend_row_garmin">Garmin %1$d</string>
+    <string name="trend_row_hrv">HRV %1$d ms</string>
     <string name="trend_row_missed">missed — no recording</string>
     <string name="trend_provenance_detector">%1$s</string>
     <string name="trend_provenance_score">score %1$s</string>
@@ -316,6 +337,13 @@
     <string name="report_health_share_denominator">Snore share covers</string>
     <string name="report_health_share_captured">captured audio</string>
     <string name="report_health_share_inbed">recording time (no capture stats)</string>
+    <!-- Gate counters (capture_stats v2/v4) + ultra-quiet-room note (DetectorConfig.QUIET_ROOM_*) -->
+    <string name="report_health_level_gate">Level gate skipped</string>
+    <string name="report_health_spectral_gate">Spectral gate skipped</string>
+    <string name="report_health_gate_rejection">%1$d (%2$s%% of windows)</string>
+    <string name="report_health_quiet_room">Ultra-quiet room — absolute peak floor active (−%1$.0f dBFS)</string>
+    <string name="report_health_longest_quiet">Longest quiet stretch</string>
+    <string name="report_health_longest_quiet_value">%1$s (from %2$s)</string>
 
     <!-- Report: snoring structure (bursts + bouts) and quiet stretches -->
     <string name="report_structure_title">Snoring structure</string>

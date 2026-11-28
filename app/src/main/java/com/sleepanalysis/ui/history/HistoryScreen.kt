@@ -40,21 +40,54 @@ import androidx.lifecycle.viewModelScope
 import com.sleepanalysis.R
 import com.sleepanalysis.data.db.entity.SleepSessionEntity
 import com.sleepanalysis.data.repo.SessionRepository
+import com.sleepanalysis.domain.policy.MeasurementType
 import com.sleepanalysis.ui.components.formatDateTime
 import com.sleepanalysis.ui.components.formatDuration
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+
+/** One History row: the session plus its headline stored measurements (null when no row). */
+data class HistoryRow(
+    val session: SleepSessionEntity,
+    val validityGrade: String?,
+    val snoreScore: Int?,
+    val snoreMinutes: Long?,
+    val garminScore: Int?,
+)
 
 @HiltViewModel
 class HistoryViewModel @Inject constructor(
     private val sessionRepository: SessionRepository,
 ) : ViewModel() {
 
-    val sessions: StateFlow<List<SleepSessionEntity>> = sessionRepository.observeSessions()
+    /**
+     * Sessions joined with their headline measurement rows (validity grade, snore score,
+     * snoring minutes, Garmin score). Re-read on every session change (delete, finalize) via
+     * ONE indexed query (MeasurementDao.historyRows) — never one query per session.
+     */
+    val rows: StateFlow<List<HistoryRow>> = sessionRepository.observeSessions()
+        .map { sessions ->
+            val measurements = sessionRepository.historyMeasurements()
+            sessions.map { session ->
+                val rows = measurements[session.id].orEmpty()
+                fun num(type: String): Double? =
+                    rows.firstOrNull { it.measurementType == type }?.valueNum
+                fun text(type: String): String? =
+                    rows.firstOrNull { it.measurementType == type }?.valueText
+                HistoryRow(
+                    session = session,
+                    validityGrade = text(MeasurementType.NIGHT_VALIDITY.name),
+                    snoreScore = num(MeasurementType.SNORE_SCORE.name)?.toInt(),
+                    snoreMinutes = num(MeasurementType.SNORE_TIME.name)?.toLong()?.div(60),
+                    garminScore = num(MeasurementType.VENDOR_SLEEP_SCORE.name)?.toInt(),
+                )
+            }
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     fun deleteNight(sessionId: Long, onDone: () -> Unit) {
@@ -81,7 +114,7 @@ fun HistoryScreen(
     onOpenInsights: () -> Unit = {},
     viewModel: HistoryViewModel = hiltViewModel(),
 ) {
-    val sessions by viewModel.sessions.collectAsStateWithLifecycle()
+    val rows by viewModel.rows.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     var deleteNightId by remember { mutableStateOf<Long?>(null) }
@@ -118,27 +151,69 @@ fun HistoryScreen(
             contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (sessions.isEmpty()) {
+            if (rows.isEmpty()) {
                 item { Text(stringResource(R.string.history_empty)) }
             }
-            items(sessions.size) { index ->
-                val session = sessions[index]
+            items(rows.size) { index ->
+                val row = rows[index]
+                val session = row.session
                 Card(onClick = { onOpenReport(session.id) }) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(formatDateTime(session.startedAt), fontWeight = FontWeight.SemiBold)
-                            Text(
-                                (session.endedAt?.let { formatDuration(it - session.startedAt) } ?: stringResource(R.string.history_in_progress)) +
-                                    " · " + session.status.lowercase(),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(formatDateTime(session.startedAt), fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    (session.endedAt?.let { formatDuration(it - session.startedAt) } ?: stringResource(R.string.history_in_progress)) +
+                                        " · " + session.status.lowercase(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            IconButton(onClick = { deleteNightId = session.id }) {
+                                Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.history_delete_night))
+                            }
                         }
-                        IconButton(onClick = { deleteNightId = session.id }) {
-                            Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.history_delete_night))
+                        // Finalized nights gain their headline numbers — in-progress rows stay
+                        // as-is. Grade letter reads red on a D, same rule as the trend row.
+                        if (session.endedAt != null) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                row.validityGrade?.let { grade ->
+                                    Text(
+                                        grade,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (grade == "D") {
+                                            MaterialTheme.colorScheme.error
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                    )
+                                }
+                                row.snoreScore?.let {
+                                    Text(
+                                        stringResource(R.string.history_row_score, it),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                row.snoreMinutes?.takeIf { it > 0 }?.let {
+                                    Text(
+                                        stringResource(R.string.history_row_snoring, formatDuration(it * 60_000)),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                row.garminScore?.let {
+                                    Text(
+                                        stringResource(R.string.history_row_garmin, it),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
                         }
                     }
                 }

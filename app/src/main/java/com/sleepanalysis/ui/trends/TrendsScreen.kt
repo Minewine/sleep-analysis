@@ -191,6 +191,9 @@ private fun TrendRow(night: NightTrend, maxMinutes: Long, onClick: () -> Unit) {
                     night.clipCoveragePercent?.let {
                         String.format(java.util.Locale.US, stringResource(R.string.trend_row_coverage), it)
                     },
+                    // Vendor context (device-reported, imported rows): sleep score + HRV.
+                    night.garminScore?.let { stringResource(R.string.trend_row_garmin, it) },
+                    night.garminHrv?.let { stringResource(R.string.trend_row_hrv, it) },
                     // Quiet-gap totals: "quieter night" evidence beyond lower snore time.
                     // Rendered only when there IS quiet or uncaptured time; a gap count of
                     // zero gaps / unclassified-only nights show no quiet segment.
