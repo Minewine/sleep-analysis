@@ -2,9 +2,12 @@ package com.sleepanalysis.ui.report
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -13,10 +16,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.sleepanalysis.R
 import com.sleepanalysis.data.db.entity.AcousticEventEntity
 import com.sleepanalysis.data.db.entity.EventType
 import com.sleepanalysis.domain.scoring.SnoreScore
+import com.sleepanalysis.ui.components.formatDuration
 
 private fun tierColor(tier: String): Color = when (tier) {
     SnoreScore.IntensityTiers.EPIC -> Color(0xFFE85D75)
@@ -100,30 +107,71 @@ fun NightTimeline(
 private val Stroke = androidx.compose.ui.graphics.drawscope.Stroke(width = 4f)
 
 /**
- * Hourly snoring bars (snore seconds per hour of the session). Y axis auto-scales to the
- * busiest hour; values are labeled nowhere near clinical metrics on purpose.
+ * Hourly snoring bars in WALL-CLOCK local hours (see [com.sleepanalysis.domain.report.ReportAssembler.hourlyBuckets]):
+ * each bar is labeled with its hour ("02:00"), partial buckets (first/last, clipped by the
+ * capture window) are dimmed and captioned with their captured minutes. Y axis auto-scales to
+ * the busiest hour; values are labeled nowhere near clinical metrics on purpose. Union-unaware
+ * by design — bars show summed event durations per hour, not merged snoring time.
  */
 @Composable
 fun HourlyBars(
-    hourlySnoreSeconds: List<Long>,
+    hourly: List<com.sleepanalysis.domain.report.HourlyBucket>,
+    timeZone: String,
     modifier: Modifier = Modifier,
 ) {
-    val maxSeconds = remember(hourlySnoreSeconds) { (hourlySnoreSeconds.maxOrNull() ?: 0L).coerceAtLeast(1L) }
+    val zone = remember(timeZone) {
+        runCatching { java.time.ZoneId.of(timeZone) }.getOrDefault(java.time.ZoneId.systemDefault())
+    }
+    val hourFormatter = remember { java.time.format.DateTimeFormatter.ofPattern("HH:mm") }
+    val maxSeconds = remember(hourly) { (hourly.maxOfOrNull { it.snoreSeconds } ?: 0L).coerceAtLeast(1L) }
     val barColor = MaterialTheme.colorScheme.primary
     val trackColor = MaterialTheme.colorScheme.surfaceVariant
-    Canvas(modifier = modifier.fillMaxWidth().height(96.dp)) {
-        if (hourlySnoreSeconds.isEmpty()) return@Canvas
-        val gap = 2.dp.toPx()
-        val barWidth = (size.width - gap * (hourlySnoreSeconds.size - 1)) / hourlySnoreSeconds.size
-        val baselineY = size.height
-        drawLine(trackColor, Offset(0f, baselineY), Offset(size.width, baselineY), strokeWidth = 2f)
-        hourlySnoreSeconds.forEachIndexed { i, seconds ->
-            val h = (seconds / maxSeconds.toFloat()) * (size.height - 8f)
-            drawRect(
-                color = barColor,
-                topLeft = Offset(i * (barWidth + gap), baselineY - h),
-                size = Size(barWidth.coerceAtLeast(1f), h),
-            )
+    Column(modifier) {
+        Canvas(modifier = Modifier.fillMaxWidth().height(96.dp)) {
+            if (hourly.isEmpty()) return@Canvas
+            val gap = 2.dp.toPx()
+            val barWidth = (size.width - gap * (hourly.size - 1)) / hourly.size
+            val baselineY = size.height
+            drawLine(trackColor, Offset(0f, baselineY), Offset(size.width, baselineY), strokeWidth = 2f)
+            hourly.forEachIndexed { i, bucket ->
+                val h = (bucket.snoreSeconds / maxSeconds.toFloat()) * (size.height - 8f)
+                // A partly captured hour (first/last) is dimmed — it read full bars for hours
+                // it did not hear.
+                drawRect(
+                    color = if (bucket.partial) barColor.copy(alpha = 0.4f) else barColor,
+                    topLeft = Offset(i * (barWidth + gap), baselineY - h),
+                    size = Size(barWidth.coerceAtLeast(1f), h),
+                )
+            }
+        }
+        if (hourly.isNotEmpty()) {
+            Row(Modifier.fillMaxWidth()) {
+                hourly.forEach { bucket ->
+                    Text(
+                        hourFormatter.format(java.time.Instant.ofEpochMilli(bucket.hourStartMs).atZone(zone)),
+                        modifier = Modifier.weight(1f),
+                        textAlign = TextAlign.Center,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            val partialCaptions = hourly.filter { it.partial }.map { bucket ->
+                stringResource(
+                    R.string.report_hourly_partial,
+                    hourFormatter.format(java.time.Instant.ofEpochMilli(bucket.hourStartMs).atZone(zone)),
+                    formatDuration(bucket.capturedMinutes * 60_000),
+                )
+            }
+            if (partialCaptions.isNotEmpty()) {
+                // One prefixed line ("Partial hours: 00:00 (28m captured), 06:00 (30m captured)")
+                // — the old "… · …" join read as one unbroken sentence.
+                Text(
+                    stringResource(R.string.report_hourly_partial_prefix, partialCaptions.joinToString(", ")),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }

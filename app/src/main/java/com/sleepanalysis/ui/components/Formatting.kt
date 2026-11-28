@@ -19,14 +19,23 @@ object Formatting {
     fun time(epochMs: Long): String =
         timeFormatter.format(Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault()))
 
-    /** e.g. "7h 26m" or "42m" or "18s". */
+    /** [time] rendered in [zoneId] — the SESSION zone, for screens that mix session- and device-zone times. */
+    fun time(epochMs: Long, zoneId: String): String =
+        timeFormatter.format(
+            Instant.ofEpochMilli(epochMs).atZone(
+                runCatching { ZoneId.of(zoneId) }.getOrDefault(ZoneId.systemDefault()),
+            ),
+        )
+
+    /** e.g. "7h 26m" or "42m" or "18s" — the h/m join is a NON-BREAKING space so a duration
+     *  never wraps mid-token ("5h 58 m" in narrow rows, 2026-11-28 device review). */
     fun duration(totalSeconds: Long): String {
         val s = totalSeconds.coerceAtLeast(0)
         val h = s / 3600
         val m = (s % 3600) / 60
         val sec = s % 60
         return when {
-            h > 0 -> "${h}h ${m}m"
+            h > 0 -> "${h}h\u00A0${m}m"
             m > 0 -> "${m}m"
             else -> "${sec}s"
         }
