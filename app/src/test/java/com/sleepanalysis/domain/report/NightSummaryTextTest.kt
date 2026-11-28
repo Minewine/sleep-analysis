@@ -132,4 +132,44 @@ class NightSummaryTextTest {
         assertFalse(text, text.contains("Quiet stretches"))
         assertFalse(text, text.contains("Not captured"))
     }
+
+    // ---- night shape / Garmin tail-head lines (display-only window honesty) ----
+
+    @Test
+    fun `the night shape line renders each half's minutes and per-hour rate`() {
+        val shape = NightShapeSummary(
+            captureStartMs = t0, captureEndMs = t0 + 6 * 3_600_000 + 104_000,
+            midpointMs = t0 + 3 * 3_600_000 + 52_000,
+            firstHalfSnoreSeconds = 1800, firstHalfEventCount = 12, firstHalfRatePerHour = 7.5,
+            secondHalfSnoreSeconds = 900, secondHalfEventCount = 6, secondHalfRatePerHour = 3.75,
+        )
+        val text = NightSummaryText.build(report().copy(nightShape = shape))
+        // 3.75 renders rounded half-up to one decimal.
+        assertTrue(text, text.contains("First half 30.0 min (rate 7.5/h) → second half 15.0 min (3.8/h)."))
+    }
+
+    @Test
+    fun `no night shape or garmin sleep means no window lines`() {
+        val text = NightSummaryText.build(report())
+        assertFalse(text, text.contains("First half"))
+        assertFalse(text, text.contains("Watch shows sleep"))
+        assertFalse(text, text.contains("Audio capture started"))
+    }
+
+    @Test
+    fun `garmin tail and head render as honest uncaptured-window lines`() {
+        // Capture ends 6 h 1 m 44 s after t0 (05:38:47 local); the watch's sleep ends 7 h
+        // after t0 (06:37 local) → tail 58 m; sleep began 30 min before capture → head 30 m.
+        val sleep = GarminSleepSummary(
+            date = "2026-11-06",
+            sleepStartMs = t0 - 30 * 60_000,
+            sleepEndMs = t0 + 7 * 3_600_000,
+            sleepScore = 71.0, overlapWithCaptureMs = 6 * 3_600_000,
+            captureWindowStartMs = t0, captureWindowEndMs = t0 + 6 * 3_600_000 + 104_000,
+            tailMs = 3_496_000, headMs = 30 * 60_000,
+        )
+        val text = NightSummaryText.build(report().copy(garminSleep = sleep))
+        assertTrue(text, text.contains("Watch shows sleep until 06:37 — last 58m has no audio."))
+        assertTrue(text, text.contains("Audio capture started 30m after sleep onset."))
+    }
 }

@@ -54,6 +54,8 @@ object NightSummaryText {
             val m = (s % 3600) / 60
             return if (h > 0) "${h}h ${m}m" else "${m}m"
         }
+        fun oneDecimalMin(seconds: Long): String =
+            String.format(java.util.Locale.US, "%.1f min", seconds / 60.0)
 
         val captureStart = report.captureWindowStartMs ?: report.startedAt
         val capturedSeconds = (report.endedAt - captureStart).coerceAtLeast(0) / 1000
@@ -68,6 +70,14 @@ object NightSummaryText {
         }
         report.longestSnore?.let {
             lines += "Longest burst: ${hms(it.durationMs / 1000)} from ${time(it.startMs)}."
+        }
+        // First-vs-second-half shape of the capture window (same numbers as the report screen's
+        // line under the hourly bars — minutes per captured hour per half).
+        report.nightShape?.let { shape ->
+            lines += "First half ${oneDecimalMin(shape.firstHalfSnoreSeconds)} (rate " +
+                "${String.format(java.util.Locale.US, "%.1f", shape.firstHalfRatePerHour)}/h) → " +
+                "second half ${oneDecimalMin(shape.secondHalfSnoreSeconds)} (" +
+                "${String.format(java.util.Locale.US, "%.1f", shape.secondHalfRatePerHour)}/h)."
         }
         if (report.snoreEventCount > 0) {
             lines += "Score ${report.snoreScore}/100 (share " +
@@ -89,6 +99,18 @@ object NightSummaryText {
         if (gapTotals.uncapturedCount > 0) {
             lines += "Not captured ≥10 min: ${gapTotals.uncapturedCount} (longest " +
                 "${hms(gapTotals.uncapturedLongestMs!! / 1000)})."
+        }
+
+        // Garmin tail/head (display-only): the two devices measured different windows — say so
+        // instead of letting the shared text imply the whole night was heard.
+        report.garminSleep?.let { sleep ->
+            if (sleep.tailMs > 0) {
+                lines += "Watch shows sleep until ${time(sleep.sleepEndMs)} — " +
+                    "last ${hms(sleep.tailMs / 1000)} has no audio."
+            }
+            if (sleep.headMs > 0) {
+                lines += "Audio capture started ${hms(sleep.headMs / 1000)} after sleep onset."
+            }
         }
 
         report.previousNight?.let { prev ->

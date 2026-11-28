@@ -73,6 +73,14 @@ data class ClipBackedEventRow(
     val clipPath: String,
 )
 
+/** One headline measurement column for the History rows (sessionId-scoped projection). */
+data class HistoryMeasurementRow(
+    val sessionId: Long,
+    val measurementType: String,
+    val valueNum: Double?,
+    val valueText: String?,
+)
+
 @Dao
 interface AcousticEventDao {
     @Insert
@@ -158,6 +166,19 @@ interface MeasurementDao {
 
     @Query("SELECT * FROM measurement WHERE sessionId = :sessionId")
     suspend fun bySession(sessionId: Long): List<MeasurementEntity>
+
+    /**
+     * The History rows' headline columns for every session at once: validity grade, snore
+     * score, snoring time and the vendor sleep score — one indexed query instead of one per
+     * session. Vendor rows written without a session link (schema < v9) are excluded: the
+     * History join keys on sessionId.
+     */
+    @Query(
+        "SELECT sessionId, measurementType, valueNum, valueText FROM measurement " +
+            "WHERE measurementType IN ('NIGHT_VALIDITY','SNORE_SCORE','SNORE_TIME','VENDOR_SLEEP_SCORE') " +
+            "AND sessionId IS NOT NULL"
+    )
+    suspend fun historyRows(): List<HistoryMeasurementRow>
 
     @Query("DELETE FROM measurement")
     suspend fun deleteAll()

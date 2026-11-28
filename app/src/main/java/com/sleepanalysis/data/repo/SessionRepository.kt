@@ -604,6 +604,17 @@ class SessionRepository @Inject constructor(
     }
 
     /**
+     * Headline measurement rows per session for the History rows (validity grade, snore score,
+     * snoring time, vendor sleep score) — ONE indexed query grouped by session id, so the
+     * screen never falls into one query per session. Vendor rows without a session link are
+     * excluded at the DAO.
+     */
+    suspend fun historyMeasurements(): Map<Long, List<com.sleepanalysis.data.db.dao.HistoryMeasurementRow>> =
+        withContext(Dispatchers.IO) {
+            measurementDao.historyRows().groupBy { it.sessionId }
+        }
+
+    /**
      * The previous completed night, from its STORED measurements — the comparison shows what
      * that night's own report said, never recomputed numbers (docs/NIGHT_REPORT.md §TLDR).
      * Comparison gates: detector version (events) gates time/share deltas, the score row's
@@ -667,6 +678,12 @@ class SessionRepository @Inject constructor(
             sleepStartMs = window.startMs,
             sleepEndMs = window.endMs,
         )
+        // Display-only tail/head (the same anchor math as the overlap): how far the watch's
+        // sleep window reaches past the captured night, and how much of it ran before capture.
+        val tailMs = com.sleepanalysis.domain.report.ReportAssembler
+            .garminTailMs(captureEndMs = endedAt, sleepEndMs = window.endMs)
+        val headMs = com.sleepanalysis.domain.report.ReportAssembler
+            .garminHeadMs(captureStartMs = captureStart, sleepStartMs = window.startMs)
         val dayStart = day.atStartOfDay(zone).toInstant().toEpochMilli()
         val sleepScore = com.sleepanalysis.data.garmin.GarminJsonParsers
             .parseDailySleep(payload.payload, dayStart)
@@ -680,6 +697,8 @@ class SessionRepository @Inject constructor(
             overlapWithCaptureMs = overlapMs,
             captureWindowStartMs = captureStart,
             captureWindowEndMs = endedAt,
+            tailMs = tailMs,
+            headMs = headMs,
         )
     }
 

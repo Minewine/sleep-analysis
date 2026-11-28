@@ -235,6 +235,10 @@ class ClaimPolicyTest {
         override suspend fun bySession(sessionId: Long): List<MeasurementEntity> =
             rows.filter { it.sessionId == sessionId }
 
+        override suspend fun historyRows(): List<com.sleepanalysis.data.db.dao.HistoryMeasurementRow> =
+            rows.filter { it.sessionId != null && it.measurementType in setOf("NIGHT_VALIDITY", "SNORE_SCORE", "SNORE_TIME", "VENDOR_SLEEP_SCORE") }
+                .map { com.sleepanalysis.data.db.dao.HistoryMeasurementRow(it.sessionId!!, it.measurementType, it.valueNum, it.valueText) }
+
         override suspend fun garminBetween(from: Long, to: Long): List<MeasurementEntity> =
             rows.filter { it.sourceType == "GARMIN" && it.periodStart != null && it.periodStart >= from && it.periodStart < to }
 

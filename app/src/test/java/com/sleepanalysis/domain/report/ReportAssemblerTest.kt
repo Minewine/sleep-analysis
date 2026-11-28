@@ -68,15 +68,74 @@ class ReportAssemblerTest {
 
     @Test
     fun `hourly buckets land in the right hour`() {
+        // Wall-clock local-hour buckets (Europe/Zurich): the session is anchored on a whole
+        // local hour so every bucket is a full hour (no partial first/last), and events land
+        // in the bucket of their start hour.
+        val zone = java.time.ZoneId.of("Europe/Zurich")
+        val hour0 = java.time.Instant.ofEpochMilli(t0).atZone(zone).toLocalDateTime()
+            .truncatedTo(java.time.temporal.ChronoUnit.HOURS).atZone(zone).toInstant().toEpochMilli()
+        val aligned = session().copy(startedAt = hour0, endedAt = hour0 + eightHours)
         val events = listOf(
             snoreEvent(1, offsetMs = 3_600_000, durationMs = 60_000, tier = "LOUD"),
             snoreEvent(2, offsetMs = 7_200_000, durationMs = 30_000, tier = "LIGHT"),
-        )
-        val report = ReportAssembler.assemble(session(), events, emptyList(), emptyList())!!
+        ).map { it.copy(startMs = hour0 + it.offsetMs, endMs = hour0 + it.offsetMs + it.durationMs) }
+        val report = ReportAssembler.assemble(aligned, events, emptyList(), emptyList())!!
         assertEquals(8, report.hourly.size)
         assertEquals(60L, report.hourly[1].snoreSeconds)
         assertEquals(30L, report.hourly[2].snoreSeconds)
         assertEquals(0L, report.hourly[0].snoreSeconds)
+    }
+
+    @Test
+    fun `hourly buckets attribute the DST fall-back repeated hour correctly`() {
+        // Europe/Zurich 2026-10-25: 03:00 CEST falls back to 02:00 CET at 01:00 UTC — local
+        // 02:00–03:00 happens TWICE, one epoch hour apart. An event in the second occurrence
+        // must land in its own (CET) bucket, never in the first one's: the plain
+        // atZone→truncate→atZone round-trip snapped it back one epoch hour (2026-10-25 probe:
+        // second-occurrence 02:10 CET epoch 1792890600000 floored to 1792886400000).
+        val first0200 = java.time.LocalDateTime.of(2026, 10, 25, 0, 0)
+            .toInstant(java.time.ZoneOffset.UTC).toEpochMilli() // 02:00 CEST, first occurrence
+        val second0200 = first0200 + 3_600_000L // 02:00 CET, the repeated hour
+        val events = listOf(
+            snoreEvent(1, offsetMs = first0200 + 600_000 - t0, durationMs = 60_000, tier = "LOUD"),
+            snoreEvent(2, offsetMs = second0200 + 600_000 - t0, durationMs = 60_000, tier = "LIGHT"),
+        )
+        val buckets = ReportAssembler.hourlyBuckets(
+            session().copy(startedAt = first0200, endedAt = first0200 + 5 * 3_600_000L),
+            events,
+            captureStartMs = first0200,
+            captureEndMs = first0200 + 5 * 3_600_000L,
+        )
+        assertEquals(5, buckets.size)
+        assertEquals(first0200, buckets[0].hourStartMs)
+        assertEquals(60L, buckets[0].snoreSeconds) // first-occurrence 02:10 stays here
+        assertEquals(second0200, buckets[1].hourStartMs)
+        assertEquals(60L, buckets[1].snoreSeconds) // second-occurrence 02:10 lands in ITS hour
+        assertFalse(buckets.any { it.partial })
+    }
+
+    @Test
+    fun `capture starting inside the repeated hour spawns no spurious zero-coverage bucket`() {
+        // floorHour on a capture start inside the SECOND occurrence must floor to the second
+        // 02:00, not the first — otherwise the grid opens a phantom 02:00-CEST bucket before
+        // the window with zero captured minutes.
+        val first0200 = java.time.LocalDateTime.of(2026, 10, 25, 0, 0)
+            .toInstant(java.time.ZoneOffset.UTC).toEpochMilli()
+        val second0200 = first0200 + 3_600_000L
+        val captureStart = second0200 + 1_800_000L // 02:30 CET, inside the repeated hour
+        val events = listOf(
+            snoreEvent(3, offsetMs = second0200 + 3_000_000 - t0, durationMs = 60_000, tier = "LIGHT"),
+        )
+        val buckets = ReportAssembler.hourlyBuckets(
+            session().copy(startedAt = captureStart, endedAt = captureStart + 4 * 3_600_000L),
+            events,
+            captureStartMs = captureStart,
+            captureEndMs = captureStart + 4 * 3_600_000L,
+        )
+        assertEquals(second0200, buckets.first().hourStartMs) // grid opens at the window's hour
+        assertEquals(30L, buckets.first().capturedMinutes) // 02:30 → 03:00
+        assertTrue(buckets.first().partial)
+        assertEquals(60L, buckets.first().snoreSeconds) // the 02:50 CET event lands here
     }
 
     @Test
@@ -290,6 +349,16 @@ class ReportAssemblerTest {
         assertEquals(1, report.lowConfidenceNoiseExcluded)
         assertTrue(report.integrityNotes.any { it.contains("1 low-confidence noise") })
         assertTrue(report.events.none { it.id == 10L })
+    }
+
+    @Test
+    fun `low-confidence noise integrity note pluralizes the count`() {
+        val junk1 = noiseEvent(12, confidence = 0.3)
+        val junk2 = noiseEvent(13, confidence = 0.3)
+        val keep = noiseEvent(14, confidence = 0.7)
+        val report = ReportAssembler.assemble(session(), listOf(junk1, junk2, keep), emptyList(), emptyList())!!
+        assertEquals(2, report.lowConfidenceNoiseExcluded)
+        assertTrue(report.integrityNotes.any { it.contains("2 low-confidence noise events hidden") })
     }
 
     @Test

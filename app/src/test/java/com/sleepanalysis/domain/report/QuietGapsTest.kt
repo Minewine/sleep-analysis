@@ -244,4 +244,47 @@ class QuietGapsTest {
         assertNull(totals.quietLongestMs)
         assertNull(totals.uncapturedLongestMs)
     }
+
+    // ---- the health card's longest-quiet start (quietLongestStartMs) ----
+
+    @Test
+    fun `the longest quiet stretch's start is reported`() {
+        val totals = QuietStretchTotals.of(
+            listOf(
+                QuietGap(t0, t0 + 10 * 60_000, 10 * 60_000, kind = QuietGapKind.QUIET),
+                QuietGap(t0 + 60 * 60_000, t0 + 75 * 60_000, 15 * 60_000, kind = QuietGapKind.QUIET),
+            ),
+        )
+        assertEquals(15 * 60_000L, totals.quietLongestMs)
+        assertEquals(t0 + 60 * 60_000L, totals.quietLongestStartMs) // the 15-min stretch's start
+    }
+
+    @Test
+    fun `tied longest quiet stretches report the earlier start`() {
+        val totals = QuietStretchTotals.of(
+            listOf(
+                QuietGap(t0, t0 + 11 * 60_000, 11 * 60_000, kind = QuietGapKind.QUIET),
+                QuietGap(t0 + 60 * 60_000, t0 + 71 * 60_000, 11 * 60_000, kind = QuietGapKind.QUIET),
+            ),
+        )
+        // maxByOrNull keeps the FIRST maximum in iteration order: the earlier stretch wins.
+        assertEquals(t0, totals.quietLongestStartMs)
+    }
+
+    @Test
+    fun `no quiet stretch means no start even when uncaptured spans exist`() {
+        val totals = QuietStretchTotals.of(
+            listOf(
+                QuietGap(t0, t0 + 27 * 60_000, 27 * 60_000, kind = QuietGapKind.UNCAPTURED),
+                QuietGap(t0, t0 + 15 * 60_000, 15 * 60_000, kind = null),
+            ),
+        )
+        assertNull(totals.quietLongestStartMs)
+        assertEquals(27 * 60_000L, totals.uncapturedLongestMs) // uncaptured never poses as quiet
+    }
+
+    @Test
+    fun `empty gaps have no quiet start`() {
+        assertNull(QuietStretchTotals.of(emptyList()).quietLongestStartMs)
+    }
 }

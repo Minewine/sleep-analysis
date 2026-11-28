@@ -50,6 +50,8 @@ data class NightTrend(
     /** Garmin stage totals: deep / REM minutes (device-reported). */
     val garminDeepMinutes: Long?,
     val garminRemMinutes: Long?,
+    /** Garmin's rMSSD heart-rate variability in ms (device-reported row for the wake date). */
+    val garminHrv: Int?,
     /** Stored quiet-gap count for the night (schema v10); null for legacy nights. */
     val quietGapCount: Int?,
     /** Total minutes of QUIET-classified gaps — "quieter night" evidence, not just less snoring. */
@@ -161,6 +163,7 @@ object TrendAssembler {
                 garminScore = garminValue("VENDOR_SLEEP_SCORE")?.toInt(),
                 garminDeepMinutes = garminValue("VENDOR_DEEP_SLEEP")?.toLong()?.div(60),
                 garminRemMinutes = garminValue("VENDOR_REM_SLEEP")?.toLong()?.div(60),
+                garminHrv = garminValue("VENDOR_HRV_RMSSD")?.toInt(),
                 quietGapCount = quietGapsBySession[session.id]?.takeIf { it.isNotEmpty() }?.size,
                 quietMinutes = quietGapsBySession[session.id]
                     ?.takeIf { it.isNotEmpty() }
@@ -234,6 +237,7 @@ object TrendAssembler {
                     garminScore = null,
                     garminDeepMinutes = null,
                     garminRemMinutes = null,
+                    garminHrv = null,
                     quietGapCount = null,
                     quietMinutes = null,
                     uncapturedMinutes = null,

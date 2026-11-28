@@ -256,6 +256,42 @@ class TrendAssemblerTest {
         kind = kind, meanDbfs = if (kind == "QUIET") -84.0 else null,
     )
 
+    // ---- Garmin rMSSD HRV (vendor row for the wake date) ----
+
+    @Test
+    fun `garmin HRV rides the trend row from the vendor measurement`() {
+        val withHrv = session(0)
+        val without = session(dayMs)
+        startedAts[withHrv.id] = 0; startedAts[without.id] = dayMs
+        val rows = TrendAssembler.assemble(
+            listOf(withHrv, without),
+            emptyMap(), emptyMap(), emptyMap(),
+            garminBySession = mapOf(
+                withHrv.id to listOf(garmin(withHrv.id, "VENDOR_HRV_RMSSD", 45.0)),
+            ),
+        )
+        assertEquals(2, rows.size)
+        assertEquals(45, rows[0].garminHrv)
+        assertNull(rows[1].garminHrv) // no vendor row → the column renders nothing
+        // Fractional input truncates like the other vendor-row conversions.
+        val fractional = session(2 * dayMs)
+        startedAts[fractional.id] = 2 * dayMs
+        val fr = TrendAssembler.assemble(
+            listOf(fractional), emptyMap(), emptyMap(), emptyMap(),
+            garminBySession = mapOf(
+                fractional.id to listOf(garmin(fractional.id, "VENDOR_HRV_RMSSD", 61.7)),
+            ),
+        )
+        assertEquals(61, fr.single().garminHrv)
+    }
+
+    @Test
+    fun `synthetic missed rows carry no HRV`() {
+        val rows = TrendAssembler.assemble(listOf(wakingOn(today.minusDays(2))), emptyMap(), emptyMap(), emptyMap())
+        val merged = TrendAssembler.injectMissedNights(rows, emptyList(), emptySet(), today, zone)
+        assertTrue(merged.filter { it.missed }.all { it.garminHrv == null })
+    }
+
     @Test
     fun `only finalized nights trend, oldest first, capped at 7`() {
         val sessions = (0L until 10).map { session(it * dayMs) } +

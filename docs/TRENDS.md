@@ -16,7 +16,24 @@ cross-surface consistency rules live in
 | SnoreScore + formula version | stored `SNORE_SCORE` row (value + `model_version`) | Formula version shown per row ("score v2"); the score is comparable only within a formula version. |
 | Detector version | first snore event's `model_version` | Shown per row ("v2-burst"). |
 | Clip coverage % | union clip-backed snore time ÷ total union snore time (events + audio_clip) | Same math as the report's coverage banner. |
+| Garmin sleep score | stored `VENDOR_SLEEP_SCORE` row (wake-date window join, `MeasurementDao.garminBetween`) | Device-reported context in the row detail line ("Garmin 78") — never compared numerically with the acoustic score. |
+| Garmin HRV (rMSSD) | stored `VENDOR_HRV_RMSSD` row (same wake-date join), ms | Device-reported context in the row detail line ("HRV 45 ms"); null when not imported. |
 | Quiet-gap totals | `quiet_gap` table (schema v10) | Gap count (all kinds), total **QUIET** minutes, and total **UNCAPTURED** minutes kept separate; unclassified gaps (no level evidence) count but carry no minutes. |
+
+## History rows — the per-night list the trend is reached from
+
+The History screen renders one row per session (newest first). **In-progress rows (no
+`endedAt`) show only date, duration and status — none of the columns below.** Finalized
+nights additionally render their headline STORED measurements, joined by ONE indexed query
+(`MeasurementDao.historyRows`: validity, snore score, snoring time, vendor sleep score —
+re-read on every session change, never one query per session):
+
+| Column | Source | Notes |
+|---|---|---|
+| Validity grade letter | stored `NIGHT_VALIDITY` row (`valueText`) | Red on a **D** — same rule as the trend row's grade; hidden without a row. |
+| Snore score | stored `SNORE_SCORE` row | Hidden without a row (nights without capture evidence measured nothing). |
+| Snoring minutes | stored `SNORE_TIME` / 60 | Union snoring, identical to the trend and the night's report; hidden when 0 or absent. |
+| Garmin sleep score | stored `VENDOR_SLEEP_SCORE` row (session-linked) | Vendor rows without a session link (schema < v9) are excluded at the DAO; hidden without a row. |
 
 ## Eligibility
 

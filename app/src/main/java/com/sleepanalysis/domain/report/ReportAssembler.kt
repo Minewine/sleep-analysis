@@ -6,13 +6,44 @@ import com.sleepanalysis.data.db.entity.EventType
 import com.sleepanalysis.data.db.entity.SessionStatus
 import com.sleepanalysis.data.db.entity.SleepSessionEntity
 import com.sleepanalysis.domain.scoring.SnoreScore
-import kotlin.math.floor
 
 data class HourlyBucket(
-    /** Offset from session start, floored to the hour. */
-    val hourStartOffsetMs: Long,
+    /**
+     * Epoch ms of the bucket's WALL-CLOCK local-hour start in the session's timezone — buckets
+     * are keyed by local hour ("02:00"), never by offset from session start (an offset grid
+     * drifts with a start delay and reads as a shifted night).
+     */
+    val hourStartMs: Long,
     val snoreSeconds: Long,
     val maxTier: String?,
+    /** Captured minutes in this bucket: the hour's intersection with the capture window. */
+    val capturedMinutes: Long,
+    /** True when the hour is only partly inside the capture window (first/last bucket). */
+    val partial: Boolean,
+)
+
+/**
+ * First-vs-second-half snoring shape of the capture window (display-only): the label-aware
+ * UNION snoring seconds and snore-burst count per half — split at the capture window's
+ * midpoint — with each half's per-hour rate (snoring minutes per captured hour) so the halves
+ * stay comparable. An event straddling the midpoint is counted in BOTH halves, once clipped
+ * per half. Null without capture evidence: no capture stats, a stats payload without
+ * `windows_processed` (heartbeat-only recovered finalize), or zero processed windows —
+ * nothing was measured.
+ */
+data class NightShapeSummary(
+    val captureStartMs: Long,
+    val captureEndMs: Long,
+    /** The split point — the capture window's midpoint. */
+    val midpointMs: Long,
+    val firstHalfSnoreSeconds: Long,
+    val firstHalfEventCount: Int,
+    /** Snoring minutes per captured hour in the first half. */
+    val firstHalfRatePerHour: Double,
+    val secondHalfSnoreSeconds: Long,
+    val secondHalfEventCount: Int,
+    /** Snoring minutes per captured hour in the second half. */
+    val secondHalfRatePerHour: Double,
 )
 
 data class ClipRef(
@@ -51,6 +82,13 @@ data class GarminSleepSummary(
     val overlapWithCaptureMs: Long,
     val captureWindowStartMs: Long,
     val captureWindowEndMs: Long,
+    /**
+     * Garmin's sleep continues past capture end by this much (ms; 0 when the watch ends first)
+     * — the "watch shows sleep until …" tail, display-only.
+     */
+    val tailMs: Long = 0,
+    /** Sleep began this much before audio capture started (ms; 0 when capture starts first). */
+    val headMs: Long = 0,
 )
 
 /** How completely this night is linked to Garmin data (drives a non-blocking banner). */
@@ -268,6 +306,10 @@ data class MorningReport(
      * ReportAssembler.STAGE_SOURCE_*); null without any stage rows.
      */
     val stageSource: String? = null,
+    /** The chosen single-source stage timeline, chronological — the stage strip's segments. */
+    val stageSpans: List<StageSpan> = emptyList(),
+    /** First-vs-second-half snoring shape (null without capture evidence). */
+    val nightShape: NightShapeSummary? = null,
 )
 
 object ReportAssembler {
@@ -276,6 +318,9 @@ object ReportAssembler {
 
     /** How many clips the "hear the worst moments" section offers. */
     const val MAX_TOP_CLIPS = 8
+
+    /** Garmin tail at/above which the TL;DR footnotes the uncaptured end of the night. */
+    const val GARMIN_TAIL_TLDR_THRESHOLD_MS = 15 * 60_000L
 
     /**
      * OTHER_NOISE events below this confidence are display-filtered (report, counts, timeline,
@@ -358,8 +403,10 @@ object ReportAssembler {
                 add("Session status: ${session.status.lowercase()} — report covers only what was recorded.")
             }
             if (excludedNoise > 0) {
+                // Domain-built note (integrityNotes are code strings, not resources) — pluralized.
+                val noiseNoun = if (excludedNoise == 1) "event" else "events"
                 add(
-                    "$excludedNoise low-confidence noise event(s) hidden (confidence < " +
+                    "$excludedNoise low-confidence noise $noiseNoun hidden (confidence < " +
                         "$noiseMinConfidence) — kept in the database for labeling and exports.",
                 )
             }
@@ -397,11 +444,14 @@ object ReportAssembler {
         // Quiet gaps mean "nothing was DETECTED" — computed on the unfiltered event list so a
         // span containing detected (display-hidden) low-confidence noise is never presented as
         // silence. Measured inside the CAPTURE window — never tap-to-stop, or a start delay
-        // would present itself as one giant quiet gap (docs/NIGHT_REPORT.md).
+        // would present itself as one giant quiet gap (docs/NIGHT_REPORT.md). The anchor
+        // mirrors garminOverlapMs: the persisted capture start when present, session start
+        // otherwise; the end is tap-to-stop.
+        val captureStart = captureWindowStartMs ?: session.startedAt
         val gaps = quietGapsOverride ?: classifyQuietGaps(
             quietGaps(
                 events,
-                windowStartMs = captureWindowStartMs ?: session.startedAt,
+                windowStartMs = captureStart,
                 windowEndMs = endedAt,
             ),
             capture?.ambientBuckets.orEmpty(),
@@ -438,6 +488,12 @@ object ReportAssembler {
         // One source per report (see singleSourceStages) — the timeline, the bout attribution
         // and the provenance label all describe the same chosen set.
         val stageTimeline = singleSourceStages(garminStages)
+        val nightShape = nightShapeSummary(
+            snoreEvents,
+            captureStartMs = captureStart,
+            captureEndMs = endedAt,
+            hasCaptureEvidence = capture?.anyProcessedWindows() == true,
+        )
 
         return MorningReport(
             sessionId = session.id,
@@ -452,7 +508,7 @@ object ReportAssembler {
             scoreBreakdown = score,
             intensityBreakdown = tierCounts,
             eventCountsByType = visibleEvents.groupingBy { it.type }.eachCount(),
-            hourly = hourlyBuckets(session, snoreEvents),
+            hourly = hourlyBuckets(session, snoreEvents, captureStart, endedAt),
             peakDbfs = snoreEvents.maxOfOrNull { it.peakDbfs },
             meanSnoreDbfs = snoreEvents.map { it.meanDbfs }.takeIf { it.isNotEmpty() }?.average(),
             events = visibleEvents.take(MAX_TIMELINE_EVENTS),
@@ -487,6 +543,8 @@ object ReportAssembler {
             garminStageMinutes = garminStageMinutes(garmin),
             garminSleepScore = garminSleepScore(garmin),
             stageSource = stageSource(stageTimeline),
+            stageSpans = stageTimeline,
+            nightShape = nightShape,
         )
     }
 
@@ -571,43 +629,139 @@ object ReportAssembler {
             }
             (self.thermalThrottleEvents ?: 0).takeIf { it > 0 }?.let {
                 val skippedHops = self.skippedHopSpans.sumOf { span -> span.hops }
+                // Domain-built warning (health warnings are code strings, not resources) — pluralized.
+                val times = if (it == 1) "time" else "times"
                 if (skippedHops > 0) {
                     add(
-                        "Thermal throttling engaged $it time(s) — $skippedHops analysis hops " +
+                        "Thermal throttling engaged $it $times — $skippedHops analysis hops " +
                             "skipped; per-hour detection coverage was reduced."
                     )
                 } else {
-                    add("Thermal throttling engaged $it time(s) — recording continued with slower analysis.")
+                    add("Thermal throttling engaged $it $times — recording continued with slower analysis.")
                 }
             }
         }
     }
 
+    /**
+     * Hourly snoring buckets over the CAPTURE window, keyed by WALL-CLOCK local hour in the
+     * session's timezone — bucket by event startMs local hour, labeled "02:00" in the UI.
+     * (Previously offset-from-session-start hours, which drift with a start delay and read as
+     * a shifted night.) Each bucket carries its captured-minutes coverage — the hour's
+     * intersection with the capture window — and a [HourlyBucket.partial] flag: the first/last
+     * hour is usually clipped by the window. Still union-unaware ON PURPOSE (reading: raw
+     * per-hour volume): each event's FULL duration adds to the bucket of its start hour, so a
+     * straddling burst lands in one bucket only, and overlapping events sum instead of merging
+     * (see SnoreMath.unionDurationMs for the union math used everywhere else).
+     */
     internal fun hourlyBuckets(
         session: SleepSessionEntity,
         snoreEvents: List<AcousticEventEntity>,
+        captureStartMs: Long,
+        captureEndMs: Long,
     ): List<HourlyBucket> {
-        if (session.endedAt == null) return emptyList()
-        val hourMs = 3_600_000L
-        val duration = (session.endedAt - session.startedAt).coerceAtLeast(0)
-        if (duration == 0L) return emptyList()
+        if (captureEndMs <= captureStartMs) return emptyList()
+        val zone = runCatching { java.time.ZoneId.of(session.timeZone) }
+            .getOrDefault(java.time.ZoneId.systemDefault())
 
-        // Merge events into hour buckets by their start offset.
+        // Epoch ms of the wall-clock hour containing [ms], in the session's zone. The
+        // resolution runs on the EPOCH timeline: in a DST fall-back the local hour repeats
+        // (Zurich 2026-10-25: 02:00 CEST, then 02:00 CET), and a plain
+        // atZone→truncate→atZone round-trip snaps the second occurrence to the first — one
+        // epoch hour before the hour actually containing [ms]. [ZoneRules.getValidOffsets]
+        // yields every resolution of the local hour; the correct boundary is the latest one
+        // still ≤ [ms] (the instant's own offset always qualifies — the fallback is
+        // unreachable for real instants).
+        fun floorHour(ms: Long): Long {
+            val localHour = java.time.Instant.ofEpochMilli(ms).atZone(zone)
+                .toLocalDateTime().truncatedTo(java.time.temporal.ChronoUnit.HOURS)
+            return zone.rules.getValidOffsets(localHour)
+                .map { localHour.toInstant(it).toEpochMilli() }
+                .filter { it <= ms }
+                .maxOrNull()
+                ?: localHour.atZone(zone).toInstant().toEpochMilli()
+        }
+
         data class Acc(var seconds: Long = 0, var maxTier: String? = null)
 
-        val bucketCount = ((duration + hourMs - 1) / hourMs).toInt()
-        val buckets = Array(bucketCount) { Acc() }
-        for (event in snoreEvents) {
-            val idx = floor(event.offsetMs.toDouble() / hourMs).toInt().coerceIn(0, bucketCount - 1)
-            buckets[idx].seconds += event.durationMs / 1000
-            val current = buckets[idx].maxTier
-            if (current == null || tierRank(event.intensityTier) > tierRank(current)) {
-                buckets[idx].maxTier = event.intensityTier
+        // One bucket per local hour the capture window covers. The hour step stays on the
+        // instant timeline: for HOURS, ZonedDateTime.plusHours is a fixed 3 600 000 ms instant
+        // addition with offset re-resolution — which is exactly what makes a DST fall-back's
+        // repeated local hour appear as two consecutive epoch buckets (both labeled "02:00"
+        // in the UI), and keeps a spring-forward gap-hour from inventing an hour of wall time.
+        val hourStarts = buildList {
+            var cursor = floorHour(captureStartMs)
+            while (cursor < captureEndMs) {
+                add(cursor)
+                cursor = java.time.Instant.ofEpochMilli(cursor).atZone(zone)
+                    .plusHours(1).toInstant().toEpochMilli()
             }
         }
-        return buckets.mapIndexed { i, acc ->
-            HourlyBucket(hourStartOffsetMs = i * hourMs, snoreSeconds = acc.seconds, maxTier = acc.maxTier)
+        if (hourStarts.isEmpty()) return emptyList()
+        val accs = hourStarts.associateWith { Acc() }
+        for (event in snoreEvents) {
+            val acc = accs[floorHour(event.startMs)] ?: continue // event outside the window's hours
+            acc.seconds += event.durationMs / 1000
+            val current = acc.maxTier
+            if (current == null || tierRank(event.intensityTier) > tierRank(current)) {
+                acc.maxTier = event.intensityTier
+            }
         }
+        return hourStarts.mapIndexed { i, hourStart ->
+            val hourEndMs = hourStarts.getOrNull(i + 1)
+                ?: java.time.Instant.ofEpochMilli(hourStart).atZone(zone)
+                    .plusHours(1).toInstant().toEpochMilli()
+            val capturedMs = (minOf(hourEndMs, captureEndMs) - maxOf(hourStart, captureStartMs))
+                .coerceAtLeast(0)
+            HourlyBucket(
+                hourStartMs = hourStart,
+                snoreSeconds = accs.getValue(hourStart).seconds,
+                maxTier = accs.getValue(hourStart).maxTier,
+                capturedMinutes = capturedMs / 60_000,
+                partial = capturedMs < hourEndMs - hourStart,
+            )
+        }
+    }
+
+    /**
+     * The capture window's first-vs-second-half snoring shape (see [NightShapeSummary]): the
+     * label-aware snore spans are clipped to each half and unioned (SnoreMath), the event count
+     * is the number with a positive clipped overlap in that half, and the rate is snoring
+     * minutes per captured hour. Null without capture evidence.
+     */
+    internal fun nightShapeSummary(
+        snoreEvents: List<AcousticEventEntity>,
+        captureStartMs: Long,
+        captureEndMs: Long,
+        hasCaptureEvidence: Boolean,
+    ): NightShapeSummary? {
+        if (!hasCaptureEvidence || captureEndMs <= captureStartMs) return null
+        val midpointMs = captureStartMs + (captureEndMs - captureStartMs) / 2
+
+        fun half(startMs: Long, endMs: Long): Triple<Long, Int, Double> {
+            val clipped = snoreEvents.mapNotNull { event ->
+                val s = maxOf(event.startMs, startMs)
+                val e = minOf(event.endMs, endMs)
+                if (e > s) s to e else null
+            }
+            val seconds = com.sleepanalysis.domain.scoring.SnoreMath.unionDurationMs(clipped) / 1000
+            val hours = (endMs - startMs) / 3_600_000.0
+            return Triple(seconds, clipped.size, if (hours > 0) (seconds / 60.0) / hours else 0.0)
+        }
+
+        val (firstSeconds, firstCount, firstRate) = half(captureStartMs, midpointMs)
+        val (secondSeconds, secondCount, secondRate) = half(midpointMs, captureEndMs)
+        return NightShapeSummary(
+            captureStartMs = captureStartMs,
+            captureEndMs = captureEndMs,
+            midpointMs = midpointMs,
+            firstHalfSnoreSeconds = firstSeconds,
+            firstHalfEventCount = firstCount,
+            firstHalfRatePerHour = firstRate,
+            secondHalfSnoreSeconds = secondSeconds,
+            secondHalfEventCount = secondCount,
+            secondHalfRatePerHour = secondRate,
+        )
     }
 
     /**
@@ -689,6 +843,30 @@ object ReportAssembler {
         sleepEndMs: Long,
     ): Long =
         (minOf(captureEndMs, sleepEndMs) - maxOf(captureStartMs, sleepStartMs)).coerceAtLeast(0)
+
+    /**
+     * Garmin's sleep continues past the capture window's end by this much — the "watch shows
+     * sleep until …" tail. Clamped at 0 like [garminOverlapMs]; 0 = capture ends last.
+     */
+    fun garminTailMs(captureEndMs: Long, sleepEndMs: Long): Long =
+        (sleepEndMs - captureEndMs).coerceAtLeast(0)
+
+    /** Audio capture started this much after Garmin's sleep onset — the pre-capture head. */
+    fun garminHeadMs(captureStartMs: Long, sleepStartMs: Long): Long =
+        (captureStartMs - sleepStartMs).coerceAtLeast(0)
+
+    /**
+     * Spectral gate-rejection share — the desktop analysis formula mirrored exactly:
+     * `spectral_skipped / (windows_processed + level_gate_skipped)`, i.e. of every window the
+     * engine considered (analyzed ones plus those the cheaper relative-level gate rejected
+     * before any spectral compute), the share that never reached the spectral features.
+     * Null when the denominator is 0 — omitted, never a fabricated 0%.
+     */
+    fun gateRejectionPercent(capture: CaptureStats): Double? {
+        val denominator = (capture.windowsProcessed ?: 0L) + (capture.levelGateSkipped ?: 0)
+        if (denominator <= 0L) return null
+        return (capture.spectralSkipped ?: 0L) * 100.0 / denominator
+    }
 
     /**
      * Coverage-normalized snore share for the TL;DR (docs/NIGHT_REPORT.md §Garmin): snoring

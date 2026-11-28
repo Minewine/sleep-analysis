@@ -131,6 +131,8 @@ data class QuietStretchTotals(
     val uncapturedCount: Int,
     val uncapturedTotalMs: Long,
     val uncapturedLongestMs: Long?,
+    /** Start of the night's longest QUIET stretch (null without one) — the health card's line. */
+    val quietLongestStartMs: Long? = null,
 ) {
     companion object {
         fun of(gaps: List<QuietGap>): QuietStretchTotals {
@@ -143,6 +145,7 @@ data class QuietStretchTotals(
                 uncapturedCount = uncaptured.size,
                 uncapturedTotalMs = uncaptured.sumOf { it.durationMs },
                 uncapturedLongestMs = uncaptured.maxOfOrNull { it.durationMs },
+                quietLongestStartMs = quiet.maxByOrNull { it.durationMs }?.startMs,
             )
         }
     }

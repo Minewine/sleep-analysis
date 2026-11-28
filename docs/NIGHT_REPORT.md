@@ -19,7 +19,9 @@ stage of the longest bout; the top-clips card leads with the worst bout's loudes
 **TL;DR card.** One glance: snored time + % of the captured window, the worst stretch (longest
 bout with its time range), the comparison to the previous night, and — on Garmin-linked nights
 with a real window overlap — the snoring share of the captured part of Garmin's sleep window
-(table below). The comparison reads the
+(table below). When Garmin's sleep window runs **≥ 15 min past capture end**
+(`GARMIN_TAIL_TLDR_THRESHOLD_MS`), the TL;DR footnotes it: the watch saw sleep the phone never
+heard ("Watch shows sleep until … — last … has no audio"). The comparison reads the
 previous night's STORED measurements and is version-gated: the time/share delta appears only
 when both nights' detector versions are known and equal; the score delta only when the previous
 score row used the current formula (`SnoreScore.FORMULA_VERSION`). A version change hides the
@@ -32,10 +34,12 @@ delta and surfaces a banner instead of comparing across it.
 | Snore score | `SnoreScore.compute` (formula `snore-score-v4`) | 60 pts from snoring share (saturates at **40%** of captured analysis time) + 40 pts tier-weighted over **snoring TIME**, over the label-aware snore event set (a non-SNORE user label excludes the event). The report shows the breakdown ("share X + intensity Y") and the SNORE_SCORE row stores formula version + breakdown in `notes`. See §Score formula versions. |
 | Snoring time / share | `SnoreMath.unionDurationMs` over SNORE events | Union, never sum. The share denominator is **mic-live captured analysis time** (`capture_stats.windows × 0.5 s`), falling back to recording time only when no capture stats exist. The card states which denominator is in use. |
 | Garmin-normalized share | `ReportAssembler.garminNormalizedSharePercent(snoreSeconds, overlapWithCaptureMs)` | TL;DR-only line ("Snored X% of the captured part of Garmin's sleep window"), rendered only when the night is Garmin **LINKED** and the overlap is > 0 — the honest ratio when capture started late (dogfood 2026-11-18→19: capture from 01:02, Garmin's window from 22:14). A result above 100% (sub-second overlap inflation can push it there) **omits** the line instead of clamping — clamping would assert everything Garmin saw was snoring, a stronger claim than silence. Display-only: the finalize-time `snoreSharePercent` stays contract-frozen; this line is never stored or compared. |
+| Garmin tail footnote | `GarminSleepSummary.tailMs` = `garminSleepEndMs − captureEndMs` (clamped ≥ 0) | TL;DR line when the tail is ≥ 15 min (`GARMIN_TAIL_TLDR_THRESHOLD_MS`): "Watch shows sleep until ⟨time⟩ — last ⟨dur⟩ has no audio." Display-only; the anchor pair is the same one `garminOverlapMs` uses (`capture_started_at` ?: session start → `endedAt`). |
+| Halves trend | `NightShapeSummary` (report-time, `ReportAssembler.nightShapeSummary`) | "First half X min (rate Y/h) → second half Z min (W/h)" under the hourly bars. The capture window (`capture_started_at` ?: session start → `endedAt`) splits at its MIDPOINT; each half's snoring is the label-aware UNION of the half-clipped snore spans, its burst count the events with a positive clipped overlap there (an event straddling the midpoint counts in both halves), and its rate is snoring minutes per captured hour — halves of unequal length stay comparable. Null without capture evidence: no capture stats, a stats payload without `windows_processed` (heartbeat-only recovered finalize), or zero processed windows — nothing was measured. Also emitted in the share text. |
 | Longest burst | max-duration SNORE event (`LongSnoreEvent`) | The worst continuous stretch the detector emitted — a real burst since v2-burst, never a merged train. |
 | Longest bout | `boutStats.longestBoutMs` (`BOUT_GAP_MS`) | See the bout definition below. |
 | Intensity breakdown | per-event `intensityTier` counts | Tiers: QUIET < −30 dBFS, LIGHT −30…−20, LOUD −20…−10, EPIC ≥ −10 (`DetectorConfig`). |
-| Hourly bars | per-event hour buckets (offset from session start) | Union-unaware (buckets, not union) — reading. |
+| Hourly bars | per-event hour buckets **keyed by WALL-CLOCK local hour** in the session's timezone (`ReportAssembler.hourlyBuckets`) | Bucket by event startMs local hour (labels "02:00") — never offset-from-start hours, which drift with a start delay. Each bucket carries its captured-minutes coverage (the hour's intersection with the capture window) and a `partial` flag: the first/last hour is usually clipped, drawn dimmed with a "partial · Xm captured" caption. Still union-unaware (buckets, not union; an event's full duration lands in its start-hour bucket). |
 | Top clips | clip-backed events ranked by peak ↓, clip duration ↓ (max 8) | The "hear the worst moments" entry points; play via MediaPlayer. |
 
 **Snoring structure (bursts vs bouts).** Since detector `energy-heuristic-v2-burst` a stored
@@ -85,9 +89,23 @@ including display-filtered ones (see §4). Leading/trailing quiet is included.
   the mic never heard get their own "not captured" line — never measured quiet.
 
 **Session health card.** Records: recording time; capture window + start delay (when
-`capture_started_at` exists); which share denominator was used; ambient level (median/p95);
-analysis windows (with thermally skipped count); clips saved; and the derived health warnings
-(gap suspicion, thermal throttling) from `CaptureStats`.
+`capture_started_at` exists); which share denominator was used; ambient level (median/p95)
+plus the **ultra-quiet-room note** when the ambient median sits at or below
+`DetectorConfig.QUIET_ROOM_FLOOR_DBFS` (−80 dBFS) — "Ultra-quiet room — absolute peak floor
+active (−38 dBFS)". The note is **inferred from the night's ambient MEDIAN, not a report of
+measured arming**: the detector arms the v3 absolute peak tier per WINDOW on the rolling noise
+floor; a median at or below the floor threshold only says the room sat at mic-self-noise
+levels, where that tier was active; analysis windows
+(with thermally skipped count); **gate rows** — "Level gate skipped: N" and "Spectral gate
+skipped: N (X% of windows)" — each only when its `capture_stats` counter exists (v2/v4
+nights), the share being the desktop analysis formula mirrored exactly:
+`ReportAssembler.gateRejectionPercent(capture)` = **`spectral_skipped / (windows_processed +
+level_gate_skipped)`** — of every window the engine considered (analyzed plus level-gate
+rejected), the share that never reached spectral compute; null when the denominator is 0
+(omitted, never 0%); clips saved; the **longest quiet stretch** (kind QUIET only, from the
+stored `quiet_gap` rows via `QuietStretchTotals.quietLongestMs/StartMs` — unverifiable spans
+never present themselves as quiet); and the derived health warnings (gap suspicion, thermal
+throttling) from `CaptureStats`.
 
 **Data-quality banners (non-blocking).** Shown under the TL;DR; evidence about the recording,
 never a gate on the numbers:
@@ -137,13 +155,22 @@ design — imported outside any session). The join is report-time, by wake date:
   payload likely belongs to a different night. The two devices can measure substantially
   different windows (real example: phone 00:37–06:38, Garmin 02:48–09:15 → 3h50m overlap);
   the report states the overlap instead of silently aligning them.
+- **Tail / head (display-only)**: the same anchor pair (`capture_started_at` ?: session start
+  → `endedAt`) yields `GarminSleepSummary.tailMs = garminSleepEndMs − captureEndMs` (clamped
+  ≥ 0, via `ReportAssembler.garminTailMs`) and `headMs = captureStartMs − garminSleepStartMs`
+  (`garminHeadMs`). When > 0 the Garmin card renders "Watch shows sleep until ⟨time⟩ — last
+  ⟨dur⟩ has no audio" / "Audio capture started ⟨dur⟩ after sleep onset"; the TL;DR repeats the
+  tail line at ≥ 15 min (threshold above). Both are display-only — nothing is stored, the
+  overlap stays the join metric, and the stored snapshot payload is untouched.
 - Stage seconds (deep/light/REM/awake) are totals; the stage **timeline** comes from the
   dedicated sleep-service detail endpoint (`/sleep-service/sleep/{date}`, fetched since the
   v9-era import with the dailySleep payload's own `sleepLevels` as fallback) and is stored in
   `sleep_stage` (schema v9) when present. With a timeline the report answers **"which stage
-  did the longest snore bout fall in"** and shows **snoring minutes per stage** — without one
-  (the verified Personal-API surface does not serve it on every key), both are omitted and
-  totals remain. Never a guess.
+  did the longest snore bout fall in"** and shows **snoring minutes per stage**, plus a compact
+  **stage strip** above the per-stage text: one horizontal segment per span (adjacent
+  same-stage spans merged for display), width ∝ duration, color ∝ stage (deep/light/REM/awake
+  palette, `ReportScreen.stageColor`), under the same provenance title/footnote as the rest of
+  the section. Without a timeline none of these render — totals remain. Never a guess.
 - `raw_payload` rows follow session retention; when the payload has aged out the card still
   shows the day-window metrics, without the window/overlap header.
 - **Morning backfill:** opening a night with MISSING/METRICS_ONLY Garmin data triggers one
@@ -287,6 +314,8 @@ back for the report and the trend).
 |---|---|---|
 | `BOUT_GAP_MS` | 10 000 ms | `Bouts.kt` — bout chaining (above the ≥1.5 s minimum inter-event gap the detector leaves; same bound as episodes) |
 | `QUIET_GAP_MIN_MS` | 10 × 60 000 ms | `QuietGaps.kt` — quiet-stretch threshold |
+| `GARMIN_TAIL_TLDR_THRESHOLD_MS` | 15 × 60 000 ms | `ReportAssembler.kt` — TL;DR tail-footnote threshold |
+| `gateRejectionPercent` | `spectral_skipped / (windows_processed + level_gate_skipped)` | `ReportAssembler.kt` — desktop analysis formula (night_aggregates), health-card gate row; null at a 0 denominator |
 | `DEFAULT_MIN_DISPLAYED_NOISE_CONFIDENCE` | 0.5 (user-configurable, 0 = off) | `ReportAssembler.kt` + `UserPreferences` — display filter (OTHER_NOISE only) |
 | `AmbientLevelBuckets.BUCKET_MS` | 300 000 ms | 5-minute mean-window-dBFS buckets in capture stats (schema v3) |
 | `QUIET_GAP_MIN_MS` storage | ≥ 600 000 ms stored per session | `quiet_gap` table (schema v10), finalize-time |
